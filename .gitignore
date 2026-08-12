@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 构建产物 (太大, 不纳入源码仓库)
+dist/
+build/
+installer/
+*.exe
+*.spec.bak
+
+# 用户配置 (用 config.example.json 作模板)
+config.json
+*.log
+
+# IDE / 系统
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

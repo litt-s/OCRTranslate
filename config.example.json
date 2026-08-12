@@ -1,0 +1,14 @@
+{
+  "hotkey": "<ctrl>+<shift>+<f1>",
+  "ocr_lang": "ch",
+  "translate_engine": "auto",
+  "target_lang": "zh-CN",
+  "llm": {
+    "base_url": "https://api.deepseek.com/v1",
+    "api_key": "",
+    "model": "deepseek-chat"
+  },
+  "search_engine": "bing",
+  "auto_start": false,
+  "custom_engines": []
+}
