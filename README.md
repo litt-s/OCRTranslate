@@ -4,6 +4,11 @@
 
 常驻系统托盘的截图 OCR 工具: 全局快捷键截图 → PaddleOCR 本地离线识别 → 弹出操作菜单 (翻译 / 联网搜索 / 复制 / 朗读)。
 
+## 下载
+- Release V1.0.0 安装包 https://ghfast.top/https://github.com/litt-s/OCRTranslate/releases/download/v1.0.0/OCRTranslate-Setup-1.0.0.exe （速度较慢，大小~434MB）
+  - **注**：如果有代理或可以直连GitHub 请直接使用https://github.com/litt-s/OCRTranslate/releases/download/v1.0.0/OCRTranslate-Setup-1.0.0.exe
+- 夸克网盘下载：https://pan.quark.cn/s/7c36060ab8b7?pwd=fn35 提取码：fn35
+
 ## 功能
 
 - 全局快捷键截图, 支持拖拽框选区域 (Esc / 右键取消)
