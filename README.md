@@ -5,9 +5,9 @@
 ## 功能
 
 - 全局快捷键截图, 支持拖拽框选区域 (Esc / 右键取消)
-- PaddleOCR 本地离线识别, 支持中 / 英 / 繁 / 日 / 韩
+- PaddleOCR 本地离线识别, 支持 34 种语言 (中/英/日/韩/法/德/西/意/葡/越等; 部分语言首次使用需联网下载模型)
 - OCR 后弹出操作菜单:
-  - **翻译**: 网页版 Google 翻译, 或 LLM API (DeepSeek / OpenAI 兼容接口)
+  - **翻译**: Argos 离线翻译 / 自定义 LLM API (DeepSeek 等) / 在线兜底, 自动择优
   - **联网搜索**: 必应 / 谷歌 / 百度, 用系统默认浏览器打开
   - **复制文本** / **朗读**
 - 系统托盘常驻, 托盘菜单可设置 / 切换开机自启 / 退出
@@ -60,9 +60,9 @@ paddlex 3.7.2 requires modelscope, which is not installed.
 
 翻译引擎可在设置中选择:
 
-- **自动选择 (默认)**: 配置了 LLM Key 时优先用 LLM; 否则按 Google → Bing → 百度 顺序尝试可用的免费网页接口
-- **网页版 Google / Bing / 百度**: 免费无需 Key, 但国内直连 Google 不通, 免费接口可能被风控
-- **LLM API (推荐)**: 翻译质量最高, 且国内可直连, 在设置中填写:
+- **自动选择 (默认)**: 离线 (仅当本地有该语言对的模型) → 已配置的自定义 AI 接口 → 在线 MyMemory 兜底, 自动择优
+- **Argos 离线翻译**: 只用本地离线模型 (语言对受限, 见下方「离线翻译」)
+- **自定义 LLM API (推荐)**: 翻译质量最高, 任意语言都能翻, 且国内可直连, 在设置中填写:
 
 | 项目 | 说明 |
 | --- | --- |
@@ -71,6 +71,12 @@ paddlex 3.7.2 requires modelscope, which is not installed.
 | 模型 | 如 `deepseek-chat`, `gpt-4o-mini` 等 |
 
 任何 OpenAI 兼容接口都可以用 (ChatGLM、通义、Moonshot 等)。
+
+## 离线翻译 (Argos, 开源)
+
+- **默认内置中文 ↔ 英文离线翻译包**, 完全离线可用 (中→英、英→中)。
+- **想要离线翻译其他语言** (如日↔中、韩↔中): 需要下载 Argos 对应语言的模型文件 (`.argosmodel`), 然后在应用 **设置 → 离线翻译模型 → 安装模型** 导入, 导入后即可对该语言对完全离线翻译。
+- 若目标语言没有对应离线模型, 会把翻译引擎设为「自动选择」时自动降级到 AI/在线接口。
 
 ## 打包为 exe 与一键安装
 
@@ -91,7 +97,7 @@ dist\OCRTranslate\OCRTranslate.exe --selftest
 
 **exe 版与源码版差异**:
 - 配置位于 `%LOCALAPPDATA%\OCRTranslate\config.json` (源码版在项目目录)
-- 首次启动自动把内置模型/翻译包复制到 `%LOCALAPPDATA%\OCRTranslate`, 并设置 `PADDLE_PDX_CACHE_HOME` / `ARGOS_TRANSLATE_PACKAGE_DIR`
+- 首次启动自动把内置模型/翻译包复制到 `%LOCALAPPDATA%\OCRTranslate`, 并设置 `PADDLE_PDX_CACHE_HOME` / `ARGOS_PACKAGES_DIR`; 按需下载的 OCR 模型走 `HF_ENDPOINT=https://hf-mirror.com` 国内镜像
 - 卸载一律全删, 无任何询问: 程序、`%LOCALAPPDATA%\OCRTranslate` 用户数据、开机自启注册表项一并清除; 安装永远是完整解压 (含内置模型/翻译包)
 
 **打包注意 (踩坑记录)**:
@@ -109,7 +115,7 @@ app/
   hotkey.py             全局快捷键 (pynput)
   overlay.py            全屏截图选区 + 提示气泡
   ocr_engine.py         PaddleOCR 封装 (兼容 2.x / 3.x)
-  providers.py          翻译 (Google/Bing/百度/LLM) / 浏览器搜索
+  providers.py          翻译 (Argos 离线/自定义 AI/在线兜底) / 浏览器搜索 / 朗读
   result_window.py      翻译结果窗口
   menu.py               OCR 后操作菜单
   settings_dialog.py    设置界面 + 快捷键录制
