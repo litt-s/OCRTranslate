@@ -23,8 +23,8 @@ if sys.platform == "win32":
 
     _subprocess.Popen.__init__ = _popen_hide_console
 
-from PySide6.QtCore import QDir, QLockFile, QObject, QRect, Qt, Signal
-from PySide6.QtGui import QGuiApplication, QImage
+from PySide6.QtCore import QDir, QLockFile, QObject, QRect, QRectF, Qt, Signal
+from PySide6.QtGui import QGuiApplication, QImage, QPainter
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QSystemTrayIcon
 
 from app.config import Config
@@ -32,7 +32,7 @@ from app.hotkey import GlobalHotkey
 from app import menu as action_menu
 from app.main_window import MainWindow
 from app.ocr_engine import OCREngine
-from app.overlay import RegionSelector, Toast
+from app.overlay import RegionSelector, SelectionSession, Toast
 from app.result_window import ResultWindow
 from app.settings_dialog import SettingsDialog
 from app.tray import TrayIcon, make_icon
@@ -52,6 +52,7 @@ class Main:
         self.bridge.ocr_failed.connect(self._on_ocr_failed)
 
         self._overlay = None
+        self._selection_session = None
         self._toast = None
         self._capturing = False
         self._ocr_thread = None
@@ -96,20 +97,147 @@ class Main:
             return
         self._capturing = True
         try:
-            snapshot = QGuiApplication.primaryScreen().grabWindow(0)
+            entries = self._grab_screens()
+            if not entries:
+                raise RuntimeError("没有可用于截图的屏幕")
             desktop = QRect()
-            for screen in QGuiApplication.screens():
-                desktop = desktop.united(screen.geometry())
-            self._overlay = RegionSelector(snapshot, desktop)
-            self._overlay.region_selected.connect(self._on_region_selected)
-            self._overlay.cancelled.connect(self._on_capture_cancelled)
-            self._overlay.show()
+            for _, _, phys in entries:
+                desktop = desktop.united(phys)
+
+            session = SelectionSession(desktop)
+            self._overlay = [RegionSelector(snap, dip, phys, session) for snap, dip, phys in entries]
+            selectors = list(self._overlay)
+            self._selection_session = session
+
+            def finalize():
+                for sel in selectors:
+                    sel.deleteLater()
+                selectors.clear()
+                self._overlay = None
+                self._selection_session = None
+
+            def on_cancelled():
+                finalize()
+                self._capturing = False
+
+            def on_finished():
+                image = self._compose_selection(session.last_rect(), entries)
+                finalize()
+                if image is None:
+                    self._capturing = False
+                    return
+                self._on_region_selected(image)
+
+            session.cancelled.connect(on_cancelled)
+            session.finished.connect(on_finished)
+            for sel in selectors:
+                sel.show()
         except Exception as exc:
             self._capturing = False
             import traceback
 
             traceback.print_exc()
             self._toast_short("截图失败: " + str(exc)[:80], 4000)
+
+    @staticmethod
+    def _compose_selection(sel_rect: QRect, entries) -> QImage | None:
+        """把跨屏选区按各屏抓图裁剪并合成一张图。
+
+        选区坐标是桌面物理像素; 各显示器在物理空间里无缝相邻,
+        按物理位置摆放不会产生 DIP 逻辑坐标里的"假缝隙"黑带。
+        选区完全落在单屏内时直接返回该屏的高分辨率裁剪。
+        """
+        parts = []
+        for snap, _dip, phys in entries:
+            inter = sel_rect.intersected(phys)
+            if inter.isEmpty():
+                continue
+            img = snap.toImage()
+            rel = inter.translated(-phys.topLeft())
+            src = img.copy(rel)
+            if src.devicePixelRatio() > 1:
+                src.setDevicePixelRatio(1)
+            if inter == sel_rect:
+                return src
+            parts.append((inter, src))
+
+        if not parts:
+            return None
+        out = QImage(sel_rect.width(), sel_rect.height(), QImage.Format.Format_RGB32)
+        out.fill(Qt.GlobalColor.black)
+        painter = QPainter(out)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        try:
+            for inter, src in parts:
+                target = QRectF(inter.translated(-sel_rect.topLeft()))
+                # 源与目标都是物理像素且 1:1, 直接按物理位置摆放
+                painter.drawImage(target, src, QRectF(0.0, 0.0, src.width(), src.height()))
+        finally:
+            painter.end()
+        out.setDevicePixelRatio(1)
+        return out
+
+    @staticmethod
+    def _physical_monitors():
+        """枚举显示器原生物理矩形 (需 QApplication 已创建, 进程为 PM-DPI 感知)。"""
+        if sys.platform != "win32":
+            return []
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        monitors = []
+        cb_type = ctypes.WINFUNCTYPE(
+            wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC,
+            ctypes.POINTER(wintypes.RECT), wintypes.LPARAM,
+        )
+
+        def _cb(hmonitor, hdc, lprect, lparam):
+            r = lprect.contents
+            monitors.append(QRect(r.left, r.top, r.right - r.left, r.bottom - r.top))
+            return True
+
+        user32.EnumDisplayMonitors(0, None, cb_type(_cb), 0)
+        seen = []
+        for m in monitors:
+            if m not in seen:
+                seen.append(m)
+        return seen
+
+    def _grab_screens(self):
+        """逐屏抓取, 返回 [(QPixmap, QRect DIP, QRect 物理像素), ...]。
+
+        多屏时不能把各屏截图拼成一张跨屏大图放到单个窗口里:
+        Windows 无法按各屏自身 DPI 正确渲染横跨不同缩放比例屏幕的窗口,
+        会导致画面与选区错位、内容被拉伸(比如外接 125% 缩放屏 + 主屏 100% 时)。
+        改为每块屏独立抓图、独立放置一个选区窗口(与屏幕 1:1 对齐),
+        选区坐标也在物理像素空间换算, 天然兼容各屏 DPI/分辨率不一致。
+
+        每块屏的物理矩形通过抓图物理尺寸匹配 Windows 原生显示器矩形,
+        不依赖 Qt 逻辑坐标的锚定方式, 高分辨率/不同布局下也可靠。
+        """
+        monitors = self._physical_monitors()
+        result = []
+        for screen in QGuiApplication.screens():
+            snap = screen.grabWindow(0)
+            if snap.isNull():
+                continue
+            dip = screen.geometry()
+            dpr = max(screen.devicePixelRatio(), 1.0)
+            phys_w, phys_h = snap.width(), snap.height()
+            phys = None
+            candidates = [
+                m for m in monitors
+                if m.width() == phys_w and m.height() == phys_h
+                and round(m.width() / dpr) == dip.width()
+                and round(m.height() / dpr) == dip.height()
+            ]
+            if candidates:
+                phys = min(candidates, key=lambda m: (m.x() - dip.x()) ** 2 + (m.y() - dip.y()) ** 2)
+            if phys is None:
+                phys = QRect(dip.x(), dip.y(), phys_w, phys_h)
+            result.append((snap, dip, phys))
+        return result
 
     def _warm_ocr(self):
         """启动即后台预加载 OCR 模型 (首次含 ONNX 导出), 让截图识别跳过加载时间。"""
@@ -127,10 +255,6 @@ class Main:
         self._ocr_thread = threading.Thread(target=lambda: self._run_ocr(image), daemon=True)
         self._ocr_thread.start()
         action_menu.show_action_menu(None, image, self)
-
-    def _on_capture_cancelled(self):
-        self._overlay = None
-        self._capturing = False
 
     def _run_ocr(self, image: QImage):
         try:

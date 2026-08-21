@@ -1,15 +1,84 @@
-from PySide6.QtCore import QRect, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap
+from PySide6.QtCore import QObject, QPoint, QRect, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QApplication, QLabel, QWidget
 
 
-class RegionSelector(QWidget):
-    """全屏截图选区窗口: 显示截图并允许拖拽框选区域。"""
+class SelectionSession(QObject):
+    """多屏共享的全局选区状态 (虚拟桌面物理像素坐标)。
 
-    region_selected = Signal(QImage)
+    拖拽可以跨屏幕进行: 鼠标按下后由该屏窗口接收全部鼠标事件
+    (Windows 鼠标捕获), 用物理坐标更新选区; 各屏窗口通过 changed 信号
+    重绘自己那一份选区交集, 松手时由调用方按各屏抓图合成最终图片。
+
+    用物理像素坐标而不是 DIP 逻辑坐标: 物理空间里各显示器无缝相邻
+    (例如外接 125% 缩放屏物理 1920px + 主屏 1920px), 合成时按物理位置
+    摆放可避免 DIP 逻辑坐标里因缩放比例不同产生的"假缝隙"黑带。
+    """
+
+    changed = Signal()
+    finished = Signal()
     cancelled = Signal()
 
-    def __init__(self, snapshot: QPixmap, desktop_rect: QRect):
+    def __init__(self, desktop_rect: QRect):
+        super().__init__()
+        self._desktop = desktop_rect
+        self._origin = None
+        self._end = None
+        self._result = QRect()
+
+    def rect(self) -> QRect:
+        """当前选区 (全局物理像素坐标), 未开始拖拽时为空。"""
+        if self._origin is None or self._end is None:
+            return QRect()
+        return QRect(
+            min(self._origin.x(), self._end.x()),
+            min(self._origin.y(), self._end.y()),
+            abs(self._origin.x() - self._end.x()) + 1,
+            abs(self._origin.y() - self._end.y()) + 1,
+        ).intersected(self._desktop)
+
+    def is_active(self) -> bool:
+        return self._origin is not None
+
+    def start(self, global_pos: QPoint):
+        self._origin = global_pos
+        self._end = global_pos
+        self.changed.emit()
+
+    def move(self, global_pos: QPoint):
+        self._end = global_pos
+        self.changed.emit()
+
+    def finish(self, global_pos: QPoint):
+        self._end = global_pos
+        rect = self.rect()
+        self._origin = None
+        self._end = None
+        if rect.width() < 4 or rect.height() < 4:
+            self.cancelled.emit()
+            return
+        self._result = rect
+        self.finished.emit()
+
+    def last_rect(self) -> QRect:
+        return self._result
+
+    def cancel(self):
+        self._origin = None
+        self._end = None
+        self.cancelled.emit()
+
+
+class RegionSelector(QWidget):
+    """单屏截图选区窗口: 显示该屏截图并允许拖拽框选区域。
+
+    多屏时给每块屏各创建一个实例, 每个窗口恰好覆盖对应屏幕
+    (几何/图像与屏幕 1:1 对齐), 避免跨 DPI 屏幕拼大图导致的错位。
+    选区状态由共享的 SelectionSession 维护, 支持跨屏框选。
+    """
+
+    def __init__(self, snapshot: QPixmap, screen_rect: QRect, phys_rect: QRect,
+                 session: SelectionSession):
         super().__init__(
             None,
             Qt.WindowType.FramelessWindowHint
@@ -21,10 +90,11 @@ class RegionSelector(QWidget):
         self._plain = snapshot.toImage().copy()
         if self._plain.devicePixelRatio() > 1:
             self._plain.setDevicePixelRatio(1)
-        self._desktop = desktop_rect
-        self._origin = None
-        self._rect = QRect()
-        self.setGeometry(desktop_rect)
+        self._screen_rect = screen_rect
+        self._phys_rect = phys_rect
+        self._session = session
+        self._session.changed.connect(self.update)
+        self.setGeometry(screen_rect)
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.setMouseTracking(True)
 
@@ -33,23 +103,35 @@ class RegionSelector(QWidget):
         self.raise_()
         self.activateWindow()
 
-    def _selection_rect(self, pos) -> QRect:
-        """从拖拽起点到当前点的选区矩形(含端点、限widget内)。"""
-        o = self._origin
-        e = pos.toPoint()
-        return QRect(
-            min(o.x(), e.x()),
-            min(o.y(), e.y()),
-            abs(o.x() - e.x()) + 1,
-            abs(o.y() - e.y()) + 1,
-        ).intersected(self.rect())
-
-    def _image_scale(self) -> float:
+    def _phys_scale(self) -> float:
+        """本屏 devicePixelRatio: 物理像素 / DIP 逻辑像素。"""
         return self._image.width() / max(1, self.width())
+
+    def _to_phys(self, local: QPoint) -> QPoint:
+        """窗口局部 DIP 坐标 -> 桌面物理像素坐标。"""
+        scale = self._phys_scale()
+        return QPoint(
+            self._phys_rect.left() + round(local.x() * scale),
+            self._phys_rect.top() + round(local.y() * scale),
+        )
+
+    def _selection_local(self) -> QRect:
+        """本窗口需要高亮显示的选区部分 (本屏局部 DIP 坐标)。"""
+        inter = self._session.rect().intersected(self._phys_rect)
+        if inter.isEmpty():
+            return QRect()
+        rel = inter.translated(-self._phys_rect.topLeft())
+        scale = self._phys_scale()
+        return QRect(
+            round(rel.left() / scale),
+            round(rel.top() / scale),
+            round(rel.width() / scale),
+            round(rel.height() / scale),
+        )
 
     def _device_rect(self, rect: QRect) -> QRect:
         """把 Widget 上的选区(DIP 坐标)换算成截图(设备像素)中的矩形。"""
-        scale = self._image_scale()
+        scale = self._phys_scale()
         return QRect(
             int(rect.left() * scale),
             int(rect.top() * scale),
@@ -64,57 +146,48 @@ class RegionSelector(QWidget):
 
         painter.fillRect(self.rect(), QColor(0, 0, 0, 120))
 
-        if not self._rect.isEmpty():
-            painter.drawImage(self._rect, self._plain, self._device_rect(self._rect))
+        sel = self._session.rect()
+        local_sel = self._selection_local()
+        if not local_sel.isEmpty():
+            painter.drawImage(local_sel, self._plain, self._device_rect(local_sel))
             pen = QPen(QColor(46, 149, 255), 2)
             painter.setPen(pen)
-            painter.drawRect(self._rect)
+            painter.drawRect(local_sel)
 
-            scale = self._image_scale()
-            size = self._rect.size() * scale
-            label = "{} x {}".format(int(size.width()), int(size.height()))
-            font = QFont()
-            font.setPointSize(9)
-            painter.setFont(font)
-            painter.setPen(Qt.GlobalColor.white)
-            painter.fillRect(self._rect.left(), self._rect.top() - 22,
-                             painter.fontMetrics().horizontalAdvance(label) + 12, 20,
-                             QColor(46, 149, 255))
-            painter.drawText(self._rect.left() + 6, self._rect.top() - 7, label)
+            # 尺寸标签只画在选区左上角所在的那块屏上, 显示整个跨屏选区的物理像素尺寸
+            if self._phys_rect.contains(sel.topLeft()):
+                label = "{} x {}".format(sel.width(), sel.height())
+                font = QFont()
+                font.setPointSize(9)
+                painter.setFont(font)
+                painter.setPen(Qt.GlobalColor.white)
+                rel = sel.topLeft() - self._phys_rect.topLeft()
+                origin = QPoint(round(rel.x() / self._phys_scale()),
+                                round(rel.y() / self._phys_scale()))
+                painter.fillRect(origin.x(), origin.y() - 22,
+                                 painter.fontMetrics().horizontalAdvance(label) + 12, 20,
+                                 QColor(46, 149, 255))
+                painter.drawText(origin.x() + 6, origin.y() - 7, label)
         painter.end()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.RightButton:
-            self._cancel()
+            self._session.cancel()
             return
-        self._origin = event.position().toPoint()
-        self._rect = QRect(self._origin, self._origin)
+        self._session.start(self._to_phys(event.position().toPoint()))
 
     def mouseMoveEvent(self, event):
-        if self._origin is not None:
-            self._rect = self._selection_rect(event.position())
-            self.update()
+        if self._session.is_active():
+            self._session.move(self._to_phys(event.position().toPoint()))
 
     def mouseReleaseEvent(self, event):
-        if event.button() != Qt.MouseButton.LeftButton or self._origin is None:
+        if event.button() != Qt.MouseButton.LeftButton or not self._session.is_active():
             return
-        rect = self._selection_rect(event.position())
-        self._origin = None
-        self._rect = QRect()
-        if rect.width() < 4 or rect.height() < 4:
-            self._cancel()
-            return
-        crop = self._device_rect(rect)
-        self.close()
-        self.region_selected.emit(self._plain.copy(crop))
+        self._session.finish(self._to_phys(event.position().toPoint()))
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape:
-            self._cancel()
-
-    def _cancel(self):
-        self.close()
-        self.cancelled.emit()
+            self._session.cancel()
 
 
 class Toast(QWidget):
