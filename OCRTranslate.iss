@@ -1,7 +1,7 @@
 ; OCRTranslate 一键安装脚本 (Inno Setup)
 ; 策略: 安装永远完整解压; 卸载一律全删 (程序 + 用户数据 + 开机自启注册表项), 无任何询问框
 #define MyAppName "OCRTranslate"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "1.0.1"
 #define MyAppPublisher "OCRTranslate"
 #define MyAppExeName "OCRTranslate.exe"
 
